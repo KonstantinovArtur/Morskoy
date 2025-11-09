@@ -9,9 +9,7 @@ class Ship {
   final int size;
   List<List<int>> coords = [];
   Ship(this.name, this.size);
-  bool isSunk(Set<String> hits) {
-    return coords.every((c) => hits.contains('${c[0]}_${c[1]}'));
-  }
+  bool isSunk(Set<String> hits) => coords.every((c) => hits.contains('${c[0]}_${c[1]}'));
 }
 
 class Board {
@@ -25,7 +23,6 @@ class Board {
       : grid = List.generate(10, (_) => List.generate(10, (_) => Cell.empty));
 
   bool placeShip(Ship ship, int r, int c, bool horizontal) {
-    // check bounds
     if (horizontal) {
       if (c + ship.size > size) return false;
       for (int j = c; j < c + ship.size; j++) {
@@ -50,10 +47,7 @@ class Board {
   }
 
   bool receiveShot(int r, int c) {
-    if (grid[r][c] == Cell.hit || grid[r][c] == Cell.miss) {
-      // already shot
-      return false;
-    }
+    if (grid[r][c] == Cell.hit || grid[r][c] == Cell.miss) return false;
     if (grid[r][c] == Cell.ship) {
       grid[r][c] = Cell.hit;
       hits.add('${r}_${c}');
@@ -64,13 +58,10 @@ class Board {
     return true;
   }
 
-  bool allSunk() {
-    return ships.every((s) => s.isSunk(hits));
-  }
+  bool allSunk() => ships.every((s) => s.isSunk(hits));
 
   String cellDisplayForOwner(int r, int c) {
-    var cell = grid[r][c];
-    switch (cell) {
+    switch (grid[r][c]) {
       case Cell.empty:
         return '.';
       case Cell.ship:
@@ -83,8 +74,7 @@ class Board {
   }
 
   String cellDisplayForOpponent(int r, int c) {
-    var cell = grid[r][c];
-    switch (cell) {
+    switch (grid[r][c]) {
       case Cell.empty:
       case Cell.ship:
         return '.';
@@ -100,6 +90,14 @@ class Game {
   final Board player = Board();
   final Board computer = Board();
   final Random rng = Random();
+
+  // Счётчики и время
+  DateTime? _startedAt;
+  int playerShots = 0;
+  int playerHits = 0;
+  int computerShots = 0;
+  int computerHits = 0;
+
   final List<Ship> fleetTemplate = [
     Ship('Carrier', 5),
     Ship('Battleship', 4),
@@ -108,15 +106,16 @@ class Game {
     Ship('Destroyer', 2),
   ];
 
-  void start() {
+  Future<void> start() async {
     print('=== Морской бой (консольная версия) ===');
     print('Поле 10x10. Координаты: буква A-J (строка) + число 1-10 (столбец). Пример: A5');
-    _placePlayerShips();
+    _startedAt = DateTime.now();
+    await _placePlayerShips();
     _placeComputerShipsRandom();
-    _gameLoop();
+    await _gameLoop();
   }
 
-  void _placePlayerShips() {
+  Future<void> _placePlayerShips() async {
     print('\nРасстановка кораблей для игрока.');
     while (true) {
       stdout.write('Хотите расставить корабли вручную? (y/n): ');
@@ -133,7 +132,7 @@ class Game {
               continue;
             }
             var rc = _parseCoord(coord!);
-            stdout.write('Горизонтально? (h) или верти́кально? (v): ');
+            stdout.write('Горизонтально? (h) или вертикально? (v): ');
             String? hv = stdin.readLineSync()?.trim().toLowerCase();
             if (hv != 'h' && hv != 'v') {
               print('Неверный ввод ориентации.');
@@ -142,7 +141,7 @@ class Game {
             var ship = Ship(tpl.name, tpl.size);
             bool ok = player.placeShip(ship, rc[0], rc[1], hv == 'h');
             if (!ok) {
-              print('Невозможно разместить корабль в этой позиции (вне поля или пересечение). Попробуйте снова.');
+              print('Невозможно разместить корабль в этой позиции. Попробуйте снова.');
             } else {
               break;
             }
@@ -181,7 +180,7 @@ class Game {
     }
   }
 
-  void _gameLoop() {
+  Future<void> _gameLoop() async {
     bool playerTurn = true;
     while (true) {
       if (playerTurn) {
@@ -193,6 +192,7 @@ class Game {
         input = input.trim().toUpperCase();
         if (input == 'EXIT') {
           print('Выход. Игра завершена.');
+          await _finishGame('Прервано (выход)');
           return;
         }
         if (!_validateCoordFormat(input)) {
@@ -201,32 +201,36 @@ class Game {
         }
         var rc = _parseCoord(input);
         int r = rc[0], c = rc[1];
-        // check if already shot at computer
+
+        // повторный выстрел в ту же клетку
         var cell = computer.grid[r][c];
         if (cell == Cell.hit || cell == Cell.miss) {
           print('Вы уже стреляли в эту клетку. Попробуйте другую.');
           continue;
         }
+
         computer.receiveShot(r, c);
+        playerShots++;
         if (computer.grid[r][c] == Cell.hit) {
+          playerHits++;
           print('Попадание! (${input})');
           _announceIfSunk(computer, r, c, isPlayer: true);
           if (computer.allSunk()) {
             print('\nПоздравляю — вы потопили все корабли компьютера! Победа!');
             _printBothBoards(showFinal: true);
+            await _finishGame('Игрок');
             break;
           }
-          // player shoots again on hit
+          // повторный ход игрока после попадания
           continue;
         } else {
           print('Мимо.');
           playerTurn = false;
         }
       } else {
-        // computer's turn (simple AI: random shots)
+        // Ход компьютера
         print('\nХод компьютера...');
         int r, c;
-        // try to be smarter: if there are last hit cells not leading to sink, target neighbors
         var target = _findTargetForComputer();
         if (target != null) {
           r = target[0];
@@ -238,16 +242,19 @@ class Game {
           } while (player.grid[r][c] == Cell.hit || player.grid[r][c] == Cell.miss);
         }
         player.receiveShot(r, c);
+        computerShots++;
         String coordStr = '${String.fromCharCode(65 + r)}${c + 1}';
         if (player.grid[r][c] == Cell.hit) {
+          computerHits++;
           print('Компьютер попал в $coordStr!');
           _announceIfSunk(player, r, c, isPlayer: false);
           if (player.allSunk()) {
             print('\nВсе ваши корабли потоплены — проигрыш. Компьютер победил.');
             _printBothBoards(showFinal: true);
+            await _finishGame('Компьютер');
             break;
           }
-          // computer shoots again on hit
+          // компьютер стреляет ещё раз при попадании
           continue;
         } else {
           print('Компьютер промахнулся в $coordStr.');
@@ -257,16 +264,12 @@ class Game {
     }
   }
 
-  // Simple targeting: find a hit cell on player's board that is not part of sunk ship and has adjacent unknown cells.
+  // Поиск клетки рядом с уже подбитой для "умного" выстрела
   List<int>? _findTargetForComputer() {
-    for (var ship in player.ships) {
-      // if ship is already sunk, skip
-      if (ship.isSunk(player.hits)) continue;
-    }
+    // пропускаем уже потопленные корабли — их попадания нас не интересуют
     for (int i = 0; i < player.size; i++) {
       for (int j = 0; j < player.size; j++) {
         if (player.grid[i][j] == Cell.hit) {
-          // check neighbors for not-shot cells
           var neighbors = [
             [i - 1, j],
             [i + 1, j],
@@ -305,72 +308,67 @@ class Game {
       }
     }
   }
-void _printBoard(Board b, {required bool showOwn, bool showEnemy = true}) {
-  stdout.write('   ');
-  for (int c = 1; c <= b.size; c++) {
-    stdout.write('${c.toString().padLeft(3)}');
-  }
-  print('');
-  for (int r = 0; r < b.size; r++) {
-    stdout.write(' ${String.fromCharCode(65 + r)} ');
-    for (int c = 0; c < b.size; c++) {
-      String ch = showOwn ? b.cellDisplayForOwner(r, c) : b.cellDisplayForOpponent(r, c);
-      stdout.write(' ${ch} ');
+
+  void _printBoard(Board b, {required bool showOwn, bool showEnemy = true}) {
+    stdout.write('   ');
+    for (int c = 1; c <= b.size; c++) {
+      stdout.write('${c.toString().padLeft(3)}');
     }
     print('');
-  }
-}
-void _printBothBoards({bool showFinal = false}) {
-  var left = player;
-  var right = computer;
-  int n = player.size;
-
-  // header
-  stdout.write('   '); // было '    ', теперь на 1 меньше
-  for (int c = 1; c <= n; c++) {
-    stdout.write('${c.toString().padLeft(3)}');
-  }
-  stdout.write('     '); // промежуток между досками
-  for (int c = 1; c <= n; c++) {
-    stdout.write('${c.toString().padLeft(3)}');
-  }
-  stdout.writeln('');
-
-  // Titles
-  stdout.writeln('  Ваша доска'.padRight(n * 3 + 7) + 'Доска противника');
-
-  // rows
-  for (int r = 0; r < n; r++) {
-    stdout.write(' ${String.fromCharCode(65 + r)} ');
-    for (int c = 0; c < n; c++) {
-      stdout.write(' ${left.cellDisplayForOwner(r, c)} ');
+    for (int r = 0; r < b.size; r++) {
+      stdout.write(' ${String.fromCharCode(65 + r)} ');
+      for (int c = 0; c < b.size; c++) {
+        String ch = showOwn ? b.cellDisplayForOwner(r, c) : b.cellDisplayForOpponent(r, c);
+        stdout.write(' $ch ');
+      }
+      print('');
     }
+  }
 
-    stdout.write('   '); // разделитель между полями
+  void _printBothBoards({bool showFinal = false}) {
+    var left = player;
+    var right = computer;
+    int n = player.size;
 
-    stdout.write(' ${String.fromCharCode(65 + r)} ');
-    for (int c = 0; c < n; c++) {
-      String ch = showFinal
-          ? right.cellDisplayForOwner(r, c)
-          : right.cellDisplayForOpponent(r, c);
-      stdout.write(' ${ch} ');
+    stdout.write('   ');
+    for (int c = 1; c <= n; c++) {
+      stdout.write('${c.toString().padLeft(3)}');
+    }
+    stdout.write('     ');
+    for (int c = 1; c <= n; c++) {
+      stdout.write('${c.toString().padLeft(3)}');
     }
     stdout.writeln('');
+
+    stdout.writeln('  Ваша доска'.padRight(n * 3 + 7) + 'Доска противника');
+
+    for (int r = 0; r < n; r++) {
+      stdout.write(' ${String.fromCharCode(65 + r)} ');
+      for (int c = 0; c < n; c++) {
+        stdout.write(' ${left.cellDisplayForOwner(r, c)} ');
+      }
+
+      stdout.write('   ');
+
+      stdout.write(' ${String.fromCharCode(65 + r)} ');
+      for (int c = 0; c < n; c++) {
+        String ch = showFinal ? right.cellDisplayForOwner(r, c) : right.cellDisplayForOpponent(r, c);
+        stdout.write(' $ch ');
+      }
+      stdout.writeln('');
+    }
+
+    print('');
+    _printShipStatus(player, 'Ваши корабли');
+    _printShipStatus(computer, 'Корабли компьютера (видно только ваши попадания)');
   }
-
-  print('');
-  _printShipStatus(player, 'Ваши корабли');
-  _printShipStatus(computer, 'Корабли компьютера (видно только ваши попадания)');
-}
-
-
 
   void _printShipStatus(Board b, String title) {
     print('--- $title ---');
     for (var ship in b.ships) {
       bool sunk = ship.isSunk(b.hits);
       int hitCount = ship.coords.where((c) => b.hits.contains('${c[0]}_${c[1]}')).length;
-      print('${ship.name} (${ship.size}) — ${hitCount}/${ship.size} ${sunk ? "(ПОТОПЛЕН)" : ""}');
+      print('${ship.name} (${ship.size}) — $hitCount/${ship.size} ${sunk ? "(ПОТОПЛЕН)" : ""}');
     }
     print('--------------------');
   }
@@ -378,22 +376,61 @@ void _printBothBoards({bool showFinal = false}) {
   bool _validateCoordFormat(String? s) {
     if (s == null || s.isEmpty) return false;
     s = s.trim().toUpperCase();
-    // allow formats: A1..J10 or 1A..10J (we'll accept letter+number)
-    RegExp r = RegExp(r'^[A-J](10|[1-9])$');
+    final r = RegExp(r'^[A-J](10|[1-9])$');
     return r.hasMatch(s);
   }
 
   List<int> _parseCoord(String s) {
     s = s.trim().toUpperCase();
     int row = s.codeUnitAt(0) - 'A'.codeUnitAt(0);
-    int col;
-    var num = s.substring(1);
-    col = int.parse(num) - 1;
+    int col = int.parse(s.substring(1)) - 1;
     return [row, col];
+  }
+
+  Future<void> _finishGame(String winner) async {
+    final endedAt = DateTime.now();
+    final duration = endedAt.difference(_startedAt ?? endedAt);
+
+    // 1) каталог для статистики
+    final dir = Directory('game_stats');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+
+    // 2) имя файла
+    final ts = endedAt.toIso8601String().replaceAll(':', '-');
+    final file = File('${dir.path}/stats_$ts.txt');
+
+    // 3) расчёты
+    String _pct(int hits, int shots) =>
+        shots == 0 ? '0.0' : (hits * 100 / shots).toStringAsFixed(1);
+
+    final sunkByPlayer = computer.ships.where((s) => s.isSunk(computer.hits)).length;
+    final sunkByComputer = player.ships.where((s) => s.isSunk(player.hits)).length;
+
+    final content = StringBuffer()
+      ..writeln('Дата/время: $endedAt')
+      ..writeln('Длительность: ${duration.inMinutes} мин ${duration.inSeconds % 60} сек')
+      ..writeln('Победитель: $winner')
+      ..writeln('')
+      ..writeln('--- Игрок ---')
+      ..writeln('Выстрелов: $playerShots')
+      ..writeln('Попаданий: $playerHits')
+      ..writeln('Точность: ${_pct(playerHits, playerShots)}%')
+      ..writeln('Потоплено кораблей: $sunkByPlayer / ${computer.ships.length}')
+      ..writeln('')
+      ..writeln('--- Компьютер ---')
+      ..writeln('Выстрелов: $computerShots')
+      ..writeln('Попаданий: $computerHits')
+      ..writeln('Точность: ${_pct(computerHits, computerShots)}%')
+      ..writeln('Потоплено кораблей: $sunkByComputer / ${player.ships.length}');
+
+    await file.writeAsString(content.toString(), mode: FileMode.write, flush: true);
+    print('\nСтатистика сохранена в файл: ${file.path}');
   }
 }
 
-void main() {
-  Game g = Game();
-  g.start();
+Future<void> main() async {
+  final g = Game();
+  await g.start();
 }
